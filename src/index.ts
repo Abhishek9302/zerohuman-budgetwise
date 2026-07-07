@@ -10,30 +10,43 @@ function materializeRecurringTransactions() {
   let changed = false;
 
   for (const recurring of db.recurringTransactions) {
-    if (recurring.nextRunDate > today) continue;
-    const alreadyGenerated = db.transactions.some(
-      (transaction) => transaction.recurringTransactionId === recurring.id && transaction.transactionDate === recurring.nextRunDate,
-    );
-    if (alreadyGenerated) continue;
+    while (recurring.nextRunDate <= today) {
+      const scheduledRunDate = recurring.nextRunDate;
+      const alreadyGenerated = db.transactions.some(
+        (transaction) => transaction.recurringTransactionId === recurring.id && transaction.transactionDate === scheduledRunDate,
+      );
 
-    db.transactions.push({
-      id: `txn_${Math.random().toString(36).slice(2, 10)}`,
-      userId: recurring.userId,
-      accountId: recurring.accountId,
-      categoryId: recurring.categoryId,
-      type: recurring.type,
-      amountMinor: recurring.amountMinor,
-      currency: recurring.currency,
-      baseAmountMinor: recurring.amountMinor,
-      transactionDate: recurring.nextRunDate,
-      notes: recurring.notes,
-      recurringTransactionId: recurring.id,
-    });
+      if (!alreadyGenerated) {
+        db.transactions.push({
+          id: `txn_${Math.random().toString(36).slice(2, 10)}`,
+          userId: recurring.userId,
+          accountId: recurring.accountId,
+          categoryId: recurring.categoryId,
+          type: recurring.type,
+          amountMinor: recurring.amountMinor,
+          currency: recurring.currency,
+          baseAmountMinor: recurring.amountMinor,
+          transactionDate: scheduledRunDate,
+          notes: recurring.notes,
+          recurringTransactionId: recurring.id,
+        });
 
-    const next = new Date(recurring.nextRunDate);
-    next.setDate(next.getDate() + (recurring.frequency === "weekly" ? 7 : 30));
-    recurring.nextRunDate = next.toISOString().slice(0, 10);
-    changed = true;
+        const account = db.accounts.find((item) => item.userId === recurring.userId && item.id === recurring.accountId);
+        if (account) {
+          account.balanceMinor += recurring.type === "income" ? recurring.amountMinor : -recurring.amountMinor;
+        }
+        changed = true;
+      }
+
+      const next = new Date(scheduledRunDate);
+      if (recurring.frequency === "weekly") {
+        next.setDate(next.getDate() + 7);
+      } else {
+        next.setMonth(next.getMonth() + 1);
+      }
+      recurring.nextRunDate = next.toISOString().slice(0, 10);
+      changed = true;
+    }
   }
 
   if (changed) saveDb(db);

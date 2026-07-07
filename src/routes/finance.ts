@@ -12,6 +12,18 @@ function owned<T extends { id: string; userId: string }>(items: T[], req: Authen
   return items.find((item) => item.userId === req.userId && item.id === idParam);
 }
 
+function signedAmount(type: "income" | "expense", amountMinor: number) {
+  return type === "income" ? amountMinor : -amountMinor;
+}
+
+function requireOwnedAccount(db: ReturnType<typeof loadDb>, req: AuthenticatedRequest, accountId: string) {
+  return db.accounts.find((account) => account.userId === req.userId && account.id === accountId);
+}
+
+function requireOwnedCategory(db: ReturnType<typeof loadDb>, req: AuthenticatedRequest, categoryId: string) {
+  return db.categories.find((category) => category.userId === req.userId && category.id === categoryId);
+}
+
 financeRouter.get("/accounts", (req: AuthenticatedRequest, res) => {
   const db = loadDb();
   res.json(db.accounts.filter((account) => account.userId === req.userId));
@@ -84,10 +96,14 @@ financeRouter.get("/transactions", (req: AuthenticatedRequest, res) => {
 });
 financeRouter.post("/transactions", validateBody(transactionSchema), (req: AuthenticatedRequest, res) => {
   const db = loadDb();
+  const account = requireOwnedAccount(db, req, req.body.accountId);
+  if (!account) return res.status(404).json({ message: "Account not found." });
+  const category = requireOwnedCategory(db, req, req.body.categoryId);
+  if (!category) return res.status(404).json({ message: "Category not found." });
+
   const transaction = { id: id("txn"), userId: req.userId!, baseAmountMinor: req.body.amountMinor, ...req.body };
   db.transactions.push(transaction);
-  const account = db.accounts.find((item) => item.id === req.body.accountId && item.userId === req.userId);
-  if (account) account.balanceMinor += req.body.type === "income" ? req.body.amountMinor : -req.body.amountMinor;
+  account.balanceMinor += signedAmount(req.body.type, req.body.amountMinor);
   saveDb(db);
   res.status(201).json(transaction);
 });
@@ -95,14 +111,44 @@ financeRouter.patch("/transactions/:id", validateBody(transactionSchema.partial(
   const db = loadDb();
   const transaction = owned(db.transactions, req, String(req.params.id));
   if (!transaction) return res.status(404).json({ message: "Transaction not found." });
-  Object.assign(transaction, req.body);
-  if (req.body.amountMinor) transaction.baseAmountMinor = req.body.amountMinor;
+
+  const originalSignedAmount = signedAmount(transaction.type, transaction.amountMinor);
+  const originalAccount = requireOwnedAccount(db, req, transaction.accountId);
+  if (!originalAccount) return res.status(404).json({ message: "Account not found." });
+
+  const nextAccountId = req.body.accountId ?? transaction.accountId;
+  const nextCategoryId = req.body.categoryId ?? transaction.categoryId;
+  const nextType = req.body.type ?? transaction.type;
+  const nextAmountMinor = req.body.amountMinor ?? transaction.amountMinor;
+
+  const nextAccount = requireOwnedAccount(db, req, nextAccountId);
+  if (!nextAccount) return res.status(404).json({ message: "Account not found." });
+  const nextCategory = requireOwnedCategory(db, req, nextCategoryId);
+  if (!nextCategory) return res.status(404).json({ message: "Category not found." });
+
+  originalAccount.balanceMinor -= originalSignedAmount;
+  nextAccount.balanceMinor += signedAmount(nextType, nextAmountMinor);
+
+  Object.assign(transaction, req.body, {
+    accountId: nextAccount.id,
+    categoryId: nextCategory.id,
+    type: nextType,
+    amountMinor: nextAmountMinor,
+  });
+  if (req.body.amountMinor !== undefined) transaction.baseAmountMinor = req.body.amountMinor;
   saveDb(db);
   res.json(transaction);
 });
 financeRouter.delete("/transactions/:id", (req: AuthenticatedRequest, res) => {
   const db = loadDb();
-  db.transactions = db.transactions.filter((item) => !(item.userId === req.userId && item.id === String(req.params.id)));
+  const transaction = owned(db.transactions, req, String(req.params.id));
+  if (!transaction) return res.status(404).json({ message: "Transaction not found." });
+
+  const account = requireOwnedAccount(db, req, transaction.accountId);
+  if (!account) return res.status(404).json({ message: "Account not found." });
+
+  account.balanceMinor -= signedAmount(transaction.type, transaction.amountMinor);
+  db.transactions = db.transactions.filter((item) => item.id !== transaction.id);
   saveDb(db);
   res.status(204).send();
 });
